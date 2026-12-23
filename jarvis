@@ -1,0 +1,452 @@
+pip install fastapi uvicorn python-dotenv openai psutil
+import os
+import time
+import secrets
+import hmac
+import subprocess
+import webbrowser
+import threading
+import uvicorn
+import psutil
+
+from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from openai import OpenAI
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ==============================
+# JARVIS CONFIGURATION
+# ==============================
+
+PIN = os.getenv("JARVIS_PAIR_PIN", "")
+API_KEY = os.getenv("OPENAI_API_KEY", "")
+MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+
+app = FastAPI(title="JARVIS 2.0")
+
+devices = {}
+failed_attempts = {}
+
+# ==============================
+# FUTURISTIC DASHBOARD
+# ==============================
+
+HTML = """
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS 2.0</title>
+
+<style>
+body {
+    background: radial-gradient(circle,#102d4c,#020814);
+    color: #00eaff;
+    font-family: Arial;
+    text-align: center;
+    padding: 20px;
+}
+
+h1 {
+    font-size: 40px;
+    letter-spacing: 8px;
+    text-shadow: 0 0 25px cyan;
+}
+
+.orb {
+    width: 170px;
+    height: 170px;
+    border: 3px solid cyan;
+    border-radius: 50%;
+    margin: 35px auto;
+    box-shadow: 0 0 40px cyan,inset 0 0 30px cyan;
+    animation: pulse 2s infinite alternate;
+}
+
+@keyframes pulse {
+    to { transform: rotate(180deg) scale(1.08); }
+}
+
+.panel {
+    background: #071b30;
+    border: 1px solid cyan;
+    border-radius: 15px;
+    padding: 20px;
+    max-width: 500px;
+    margin: 20px auto;
+}
+
+button,input {
+    background: #061b30;
+    border: 1px solid cyan;
+    color: cyan;
+    padding: 13px;
+    margin: 7px;
+    border-radius: 8px;
+}
+
+button {
+    cursor: pointer;
+}
+
+input {
+    width: 75%;
+}
+
+#controls {display:none}
+</style>
+</head>
+
+<body>
+
+<h1>J.A.R.V.I.S.</h1>
+<p>JUST A RATHER VERY INTELLIGENT SYSTEM</p>
+
+<div class="orb"></div>
+
+<div class="panel" id="pair">
+<h3>DEVICE AUTHENTICATION</h3>
+
+<input id="device" placeholder="Device name">
+<br>
+<input id="pin" type="password" placeholder="Private pairing PIN">
+<br>
+<button onclick="pair()">CONNECT DEVICE</button>
+</div>
+
+<div class="panel" id="controls">
+
+<h2>COMMAND CENTRE</h2>
+
+<button onclick="run('open notepad')">NOTEPAD</button>
+<button onclick="run('open calculator')">CALCULATOR</button>
+<button onclick="run('open browser')">BROWSER</button>
+<button onclick="run('system status')">SYSTEM STATUS</button>
+<button onclick="run('lock laptop')">LOCK LAPTOP</button>
+
+<hr>
+
+<input id="question" placeholder="Ask JARVIS anything">
+<button onclick="ask()">ASK AI</button>
+
+<br>
+<button onclick="listen()">VOICE COMMAND</button>
+
+<h3 id="answer">Awaiting your command, Sir.</h3>
+
+<button onclick="logout()">UNPAIR DEVICE</button>
+
+</div>
+
+<script>
+let token = localStorage.getItem("jarvis_token");
+
+function speak(message) {
+    document.getElementById("answer").innerText = message;
+
+    if ("speechSynthesis" in window) {
+        speechSynthesis.cancel();
+        let voice = new SpeechSynthesisUtterance(message);
+        speechSynthesis.speak(voice);
+    }
+}
+
+async function pair() {
+    try {
+        let r = await fetch("/pair", {
+            method: "POST",
+            headers: {"Content-Type":"application/json"},
+            body: JSON.stringify({
+                pin: document.getElementById("pin").value,
+                device: document.getElementById("device").value
+            })
+        });
+
+        let d = await r.json();
+
+        if (!r.ok) throw Error(d.detail || "Pairing failed");
+
+        token = d.token;
+        localStorage.setItem("jarvis_token",token);
+        showControls();
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+function showControls() {
+    document.getElementById("pair").style.display = "none";
+    document.getElementById("controls").style.display = "block";
+}
+
+async function run(command) {
+    try {
+        let r = await fetch("/command", {
+            method: "POST",
+            headers: {
+                "Content-Type":"application/json",
+                "Authorization":"Bearer "+token
+            },
+            body: JSON.stringify({command})
+        });
+
+        let d = await r.json();
+        if (!r.ok) throw Error(d.detail || "Command failed");
+        speak(d.reply);
+
+    } catch(e) {
+        speak(e.message);
+    }
+}
+
+async function ask() {
+    let prompt = document.getElementById("question").value;
+
+    try {
+        let r = await fetch("/ask", {
+            method: "POST",
+            headers: {
+                "Content-Type":"application/json",
+                "Authorization":"Bearer "+token
+            },
+            body: JSON.stringify({prompt})
+        });
+
+        let d = await r.json();
+        if (!r.ok) throw Error(d.detail || "AI unavailable");
+        speak(d.reply);
+
+    } catch(e) {
+        speak(e.message);
+    }
+}
+
+function listen() {
+    let SR = window.SpeechRecognition ||
+             window.webkitSpeechRecognition;
+
+    if (!SR) {
+        speak("Speech recognition unavailable. Use keyboard dictation.");
+        return;
+    }
+
+    let rec = new SR();
+    rec.lang = "en-US";
+
+    rec.onresult = function(e) {
+        let text = e.results[0][0].transcript;
+        document.getElementById("question").value = text;
+
+        let c = text.toLowerCase();
+
+        if (c.includes("notepad")) run("open notepad");
+        else if (c.includes("calculator")) run("open calculator");
+        else if (c.includes("lock laptop")) run("lock laptop");
+        else if (c.includes("status")) run("system status");
+        else if (c.includes("browser")) run("open browser");
+        else ask();
+    };
+
+    rec.start();
+}
+
+async function checkToken() {
+    if (!token) return;
+
+    try {
+        let r = await fetch("/status", {
+            headers: {"Authorization":"Bearer "+token}
+        });
+
+        if (r.ok) showControls();
+        else logout();
+
+    } catch(e) {}
+}
+
+function logout() {
+    localStorage.removeItem("jarvis_token");
+    token = null;
+    location.reload();
+}
+
+checkToken();
+</script>
+</body>
+</html>
+"""
+
+# ==============================
+# DATA MODELS
+# ==============================
+
+class PairData(BaseModel):
+    pin: str
+    device: str
+
+class CommandData(BaseModel):
+    command: str
+
+class AskData(BaseModel):
+    prompt: str
+
+# ==============================
+# SECURITY
+# ==============================
+
+def authenticate(auth):
+    if not auth or not auth.startswith("Bearer "):
+        raise HTTPException(401, "Device not paired")
+
+    token = auth[7:]
+
+    for device_id, device in devices.items():
+        if hmac.compare_digest(device["token"], token):
+            return device_id
+
+    raise HTTPException(403, "Unauthorized device")
+
+# ==============================
+# ROUTES
+# ==============================
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTML
+
+@app.post("/pair")
+def pair(data: PairData, request: Request):
+
+    ip = request.client.host
+
+    recent = [
+        t for t in failed_attempts.get(ip, [])
+        if time.time() - t < 300
+    ]
+
+    if len(recent) >= 5:
+        raise HTTPException(429, "Too many attempts")
+
+    if not PIN or not hmac.compare_digest(data.pin, PIN):
+        failed_attempts[ip] = recent + [time.time()]
+        raise HTTPException(403, "Wrong PIN")
+
+    device_id = secrets.token_urlsafe(8)
+    token = secrets.token_urlsafe(32)
+
+    devices[device_id] = {
+        "token": token,
+        "name": data.device[:40]
+    }
+
+    return {"device_id":device_id,"token":token}
+
+@app.get("/status")
+def status(authorization: str = Header(default=None)):
+
+    authenticate(authorization)
+
+    return {
+        "status":"ONLINE",
+        "devices":len(devices),
+        "cpu":psutil.cpu_percent(),
+        "ram":psutil.virtual_memory().percent
+    }
+
+@app.post("/command")
+def command(
+    data: CommandData,
+    authorization: str = Header(default=None)
+):
+
+    authenticate(authorization)
+
+    c = data.command.lower().strip()
+
+    if c == "open notepad":
+        subprocess.Popen(["notepad.exe"])
+        return {"reply":"Opening Notepad, Sir."}
+
+    elif c == "open calculator":
+        subprocess.Popen(["calc.exe"])
+        return {"reply":"Opening Calculator."}
+
+    elif c == "open browser":
+        webbrowser.open("https://google.com")
+        return {"reply":"Opening browser."}
+
+    elif c == "lock laptop":
+        subprocess.Popen([
+            "rundll32.exe",
+            "user32.dll,LockWorkStation"
+        ])
+        return {"reply":"Locking laptop."}
+
+    elif c == "system status":
+        return {
+            "reply":
+            f"CPU {psutil.cpu_percent()} percent. "
+            f"RAM {psutil.virtual_memory().percent} percent."
+        }
+
+    return {"reply":"Command not authorized, Sir."}
+
+@app.post("/ask")
+def ask(
+    data: AskData,
+    authorization: str = Header(default=None)
+):
+
+    authenticate(authorization)
+
+    if not API_KEY:
+        return {"reply":"Online AI is not configured."}
+
+    try:
+        client = OpenAI(api_key=API_KEY)
+
+        result = client.responses.create(
+            model=os.getenv("OPENAI_MODEL","gpt-4.1-mini"),
+            instructions=(
+                "You are JARVIS, a futuristic AI assistant. "
+                "Be intelligent, polite and concise."
+            ),
+            input=data.prompt
+        )
+
+        return {"reply":result.output_text}
+
+    except Exception:
+        raise HTTPException(502,"AI service unavailable")
+
+# ==============================
+# START JARVIS
+# ==============================
+
+if __name__ == "__main__":
+
+    if not PIN:
+        raise RuntimeError(
+            "Set JARVIS_PAIR_PIN in your .env file first."
+        )
+
+    print("""
+    ==================================
+          J.A.R.V.I.S. 2.0
+          SYSTEM INITIALIZING
+    ==================================
+    """)
+
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=8765
+    )
+JARVIS_PAIR_PIN=YourPrivateLongRandomPIN
+OPENAI_API_KEY=YourOpenAIAPIKey
+OPENAI_MODEL=gpt-4.1-mini
+python jarvis.py
